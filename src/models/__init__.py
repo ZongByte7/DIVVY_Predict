@@ -1,1 +1,1 @@
-"""A temporal convolutional network and a seasonal baseline for hourly departures."""
+"""The shared temporal convolutional network used by TCN and TCN-OD."""

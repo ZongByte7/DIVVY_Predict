@@ -14,6 +14,7 @@ from matplotlib.colors import TwoSlopeNorm
 from matplotlib import colormaps
 
 from .common import RUN_KEYS, require_columns
+from .configuration import MODEL_CONFIGS
 
 
 def _figure(*, rows=1, columns=1, width=11, height=5):
@@ -25,26 +26,26 @@ def _figure(*, rows=1, columns=1, width=11, height=5):
 
 def plot_loss_curves(history: pd.DataFrame) -> Figure:
     """Show each feature set in its own panel, with solid training and dashed validation curves."""
-    require_columns(history, ["config", "seed", "epoch", "loss_name", "train_loss", "validation_loss"])
-    if set(history.config) != {"A", "B", "C", "D"} or history.duplicated(["config", "seed", "epoch"]).any():
-        raise ValueError("Loss curves require one row per A/B/C/D, seed and epoch")
+    require_columns(history, ["model", "seed", "epoch", "loss_name", "train_loss", "validation_loss"])
+    if set(history.model) != set(MODEL_CONFIGS) or history.duplicated(["model", "seed", "epoch"]).any():
+        raise ValueError("Loss curves require one row per model, seed and epoch for TCN and TCN-OD")
     values = history[["train_loss", "validation_loss"]].to_numpy(dtype=float)
     if not np.isfinite(values).all() or (values < 0).any() or history.loss_name.nunique() != 1:
         raise ValueError("Loss curves require finite nonnegative values under the same loss function")
-    figure, axes = _figure(rows=2, columns=2, width=12, height=8)
+    figure, axes = _figure(columns=2, width=12, height=4.5)
     colors = {seed: colormaps["tab10"](i % 10) for i, seed in enumerate(sorted(history.seed.unique()))}
     upper = float(values.max())*1.08 or 1.
-    for ax, config in zip(axes.flat, ("A", "B", "C", "D")):
-        frame = history.loc[history.config.eq(config)]
+    for ax, model_name in zip(axes.flat, MODEL_CONFIGS):
+        frame = history.loc[history.model.eq(model_name)]
         for seed, curve in frame.groupby("seed", sort=True):
             curve = curve.sort_values("epoch")
             ax.plot(curve.epoch, curve.train_loss, color=colors[seed], marker="o", label=f"Train / seed {seed}")
             ax.plot(curve.epoch, curve.validation_loss, color=colors[seed], marker="o", linestyle="--", label=f"Validation / seed {seed}")
-        ax.set(title=f"Configuration {config}", xlabel="Epoch", ylabel=f"{history.loss_name.iloc[0].upper()} loss", ylim=(0, upper))
+        ax.set(title=model_name, xlabel="Epoch", ylabel=f"{history.loss_name.iloc[0].upper()} loss", ylim=(0, upper))
         ax.set_xticks(sorted(frame.epoch.unique()))
         ax.grid(alpha=0.2)
         ax.legend(fontsize=8)
-    figure.suptitle("TCN training and validation loss")
+    figure.suptitle("Training and validation loss")
     return figure
 
 
@@ -73,19 +74,19 @@ def plot_ablation_results(
         raise ValueError("Metrics cannot be empty")
     ci = intervals.loc[intervals.metric.eq("mae_difference")] if intervals is not None and not intervals.empty else None
     fig, axes = _figure(columns=2, width=13, height=max(5, 0.25*len(ci)) if ci is not None else 5)
-    grouped = list(metrics.groupby(["model", "config"], sort=True))
-    for i, ((model, config), group) in enumerate(grouped):
+    grouped = list(metrics.groupby("model", sort=True))
+    for i, (model_name, group) in enumerate(grouped):
         axes[0, 0].scatter(group.mae, np.full(len(group), i), alpha=0.65, color="#247f8b", s=25)
         axes[0, 0].scatter(group.mae.mean(), i, marker="|", color="black", s=180)
-    axes[0, 0].set_yticks(range(len(grouped)), [f"{m} / {c}" for (m, c), _ in grouped])
-    axes[0, 0].set(title="TCN feature ablation; seasonal reference", xlabel="MAE (lower is better)")
+    axes[0, 0].set_yticks(range(len(grouped)), [name for name, _ in grouped])
+    axes[0, 0].set(title="TCN and TCN-OD", xlabel="MAE (departures per grid-hour)")
     if ci is None:
         axes[0, 1].text(0.5, 0.5, "No uncertainty intervals supplied", ha="center", transform=axes[0, 1].transAxes)
     else:
         for i, row in enumerate(ci.itertuples()):
             axes[0, 1].hlines(i, row.lower, row.upper, color="#527c9c", linewidth=2)
             axes[0, 1].scatter(row.estimate, i, color="#b65e42", s=18)
-        axes[0, 1].set_yticks(range(len(ci)), [f"{r.model} {r.candidate}-{r.reference} s{r.seed}" for r in ci.itertuples()])
+        axes[0, 1].set_yticks(range(len(ci)), [f"{r.candidate} minus {r.reference} (seed {r.seed})" for r in ci.itertuples()])
         axes[0, 1].axvline(0, color="gray", linewidth=1)
         axes[0, 1].set(title="Pointwise date-block intervals", xlabel="Candidate MAE minus reference MAE")
     return fig
@@ -117,7 +118,7 @@ def plot_grid_improvement(
     ax.autoscale_view()
     ax.set_aspect("equal")
     ax.set(xlabel="Projected x (m)", ylabel="Projected y (m)", title="Grid MAE change: blue improves, red worsens")
-    fig.colorbar(collection, ax=ax, label="Candidate MAE minus reference MAE")
+    fig.colorbar(collection, ax=ax, label="TCN-OD MAE minus TCN MAE")
     ax.text(0.01, 0.01, f"Unknown: {int((~finite).sum())} grids", transform=ax.transAxes)
     return fig
 
@@ -125,25 +126,26 @@ def plot_grid_improvement(
 def plot_prediction_cases(
     predictions: pd.DataFrame, selected_cases: pd.DataFrame
 ) -> Figure:
-    """Plot observed departures and the A and D forecasts for the selected cells and dates."""
-    require_columns(selected_cases, ["grid_id", "start", "end_exclusive", "model", "seed", "reason"])
+    """Plot observed departures and both models' forecasts for the selected cells and dates."""
+    require_columns(selected_cases, ["grid_id", "start", "end_exclusive", "seed", "reason"])
     if selected_cases.empty:
         raise ValueError("Cases must be selected before plotting")
     fig, axes = _figure(rows=len(selected_cases), width=12, height=3.5*len(selected_cases))
     for ax, case in zip(axes[:, 0], selected_cases.itertuples()):
         start, end = pd.Timestamp(case.start), pd.Timestamp(case.end_exclusive)
-        frame = predictions.loc[predictions.grid_id.eq(case.grid_id) & predictions.model.eq(case.model)
+        frame = predictions.loc[predictions.grid_id.eq(case.grid_id)
                                 & predictions.seed.eq(case.seed) & predictions.target_hour_utc.ge(start)
                                 & predictions.target_hour_utc.lt(end)]
-        frames = {c: frame.loc[frame.config.eq(c)].set_index("target_hour_utc").sort_index() for c in ("A", "D")}
-        if frames["A"].empty or not frames["A"].index.equals(frames["D"].index):
-            raise ValueError("Selected case must have paired A/D predictions")
+        tcn = frame.loc[frame.model.eq("TCN")].set_index("target_hour_utc").sort_index()
+        tcn_od = frame.loc[frame.model.eq("TCN-OD")].set_index("target_hour_utc").sort_index()
+        if tcn.empty or not tcn.index.equals(tcn_od.index):
+            raise ValueError("Selected case must have matching TCN and TCN-OD forecasts")
         hours = pd.date_range(start, end, freq="h", inclusive="left")
-        first, second = frames["A"].reindex(hours), frames["D"].reindex(hours)
-        ax.plot(hours, first.y_true, label="Observed", color="black", linewidth=1.5)
-        ax.plot(hours, first.y_pred, label="A", color="#527c9c", alpha=0.9)
-        ax.plot(hours, second.y_pred, label="D", color="#b65e42", alpha=0.9)
-        ax.set(title=f"{case.model} / {case.grid_id} / seed {case.seed} — {case.reason}", ylabel="Departures", xlabel="Time (UTC)")
+        tcn, tcn_od = tcn.reindex(hours), tcn_od.reindex(hours)
+        ax.plot(hours, tcn.y_true, label="Observed", color="black", linewidth=1.5)
+        ax.plot(hours, tcn.y_pred, label="TCN", color="#527c9c", alpha=0.9)
+        ax.plot(hours, tcn_od.y_pred, label="TCN-OD", color="#b65e42", alpha=0.9)
+        ax.set(title=f"Cell {case.grid_id} / seed {case.seed} — {case.reason}", ylabel="Departures", xlabel="Time (UTC)")
         ax.legend(loc="upper right", ncols=3)
     return fig
 
@@ -157,14 +159,14 @@ def plot_accuracy_cost(metrics: pd.DataFrame, resource_records: pd.DataFrame) ->
     merged = metrics.merge(costs, on=RUN_KEYS, how="left", validate="one_to_one")
     fig, axes = _figure(width=9, height=6)
     ax = axes[0, 0]
-    markers = {"A": "o", "B": "^", "C": "s", "D": "D", "baseline": "x"}
-    colors = {"seasonal": "#8994a1", "tcn": "#b65e42"}
-    for (model, config), group in merged.groupby(["model", "config"], sort=True):
+    markers = {"TCN": "o", "TCN-OD": "s"}
+    colors = {"TCN": "#527c9c", "TCN-OD": "#b65e42"}
+    for name, group in merged.groupby("model", sort=True):
         valid = np.isfinite(group.elapsed_seconds) & group.elapsed_seconds.gt(0)
-        ax.scatter(group.loc[valid, "elapsed_seconds"], group.loc[valid, "mae"], label=f"{model}/{config}",
-                   marker=markers.get(config, "o"), color=colors.get(model, "black"), alpha=0.8)
+        ax.scatter(group.loc[valid, "elapsed_seconds"], group.loc[valid, "mae"], label=name,
+                   marker=markers[name], color=colors[name], alpha=0.8)
     ax.set(xscale="log", xlabel="Recorded training + prediction seconds (log scale)", ylabel="MAE",
-           title="Accuracy and model cost — TCN and seasonal reference")
+           title="Forecast error and running time")
     ax.legend(fontsize=8, ncols=2)
     unknown = int(merged.elapsed_seconds.isna().sum())
     ax.text(0.01, 0.01, f"Missing cost records: {unknown}; excludes shared data preparation and parameter search", fontsize=8, transform=ax.transAxes)

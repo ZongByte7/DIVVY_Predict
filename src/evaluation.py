@@ -65,19 +65,17 @@ def _validate_table(predictions):
 
 def _pairs(predictions, comparisons):
     _validate_table(predictions)
-    for (model, seed), group in predictions.groupby(["model", "seed"], sort=False):
-        configs = set(group.config)
-        if model == "seasonal" and configs == {"baseline"}:
-            continue
+    for seed, group in predictions.groupby("seed", sort=False):
+        models = set(group.model)
         for candidate, reference in comparisons:
-            if candidate not in configs or reference not in configs:
-                raise ValueError(f"Missing comparison {candidate}/{reference} for {model}, seed={seed}")
-            left = group.loc[group.config.eq(candidate)].set_index(SAMPLE_KEYS).sort_index()
-            right = group.loc[group.config.eq(reference)].set_index(SAMPLE_KEYS).reindex(left.index)
+            if candidate not in models or reference not in models:
+                raise ValueError(f"Missing forecasts for {candidate} or {reference} at seed {seed}")
+            left = group.loc[group.model.eq(candidate)].set_index(SAMPLE_KEYS, verify_integrity=True).sort_index()
+            right = group.loc[group.model.eq(reference)].set_index(SAMPLE_KEYS, verify_integrity=True).reindex(left.index)
             paired = left[["y_true"]].copy()
             paired["candidate"] = left.y_pred
             paired["reference"] = right.y_pred
-            yield {"model": model, "seed": seed, "candidate": candidate, "reference": reference}, paired.reset_index()
+            yield {"seed": seed, "candidate": candidate, "reference": reference}, paired.reset_index()
 
 
 def _difference(frame, epsilon):
@@ -96,7 +94,7 @@ def compare_ablations(
     comparisons: Sequence[tuple[str, str]],
     epsilon: float,
 ) -> dict[str, pd.DataFrame]:
-    """Compare two feature sets on matched grid-hours for each model and seed.
+    """Compare TCN-OD with TCN on matched grid-hours for each seed.
 
     Error differences are candidate minus reference, so a negative value means
     the candidate did better. Relative improvement uses the reference MAE as

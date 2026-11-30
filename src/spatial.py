@@ -1,8 +1,4 @@
-"""Build two kinds of neighbors for each study grid cell using training data.
-
-One graph links nearby cells. The other links cells by incoming trips.
-Both keep every study cell, including those with no neighbors.
-"""
+"""Find each cell's incoming trip origins and build the history used by TCN-OD."""
 
 from __future__ import annotations
 
@@ -13,35 +9,6 @@ import pandas as pd
 import numpy as np
 
 from .common import PANEL_KEYS, positive_int, require_columns, utc_timestamp
-
-
-def _graph(grid_ids, edges, kind, k):
-    return {"grid_ids": list(grid_ids), "edges": edges,
-            "metadata": {"kind": kind, "k": k, "weighting": "uniform", "exclude_self": True}}
-
-
-def build_geo_graph(grid_table: pd.DataFrame, k: int) -> dict[str, Any]:
-    """Pick up to k other cells with the nearest centers, measured in meters.
-
-    Grid IDs break ties in distance. Each selected neighbor gets equal weight.
-    """
-    k = positive_int(k, "k")
-    require_columns(grid_table, ["grid_id", "center_x", "center_y"])
-    table = grid_table.sort_values("grid_id").reset_index(drop=True)
-    if table.empty or table.grid_id.duplicated().any():
-        raise ValueError("Grid IDs must be nonempty and unique")
-    xy = table[["center_x", "center_y"]].to_numpy(dtype=float)
-    if not np.isfinite(xy).all():
-        raise ValueError("Grid centers must be finite projected coordinates")
-    rows = []
-    for i, grid in enumerate(table.grid_id):
-        distance = np.linalg.norm(xy-xy[i], axis=1)
-        distance[i] = np.inf
-        selected = np.argsort(distance, kind="stable")[:min(k, len(table)-1)]
-        for j in selected:
-            rows.append({"target_grid_id": grid, "neighbor_grid_id": table.grid_id.iloc[j],
-                         "distance": float(distance[j]), "weight": 1/len(selected)})
-    return _graph(table.grid_id, pd.DataFrame(rows, columns=["target_grid_id", "neighbor_grid_id", "distance", "weight"]), "geo", k)
 
 
 def accumulate_training_od(
@@ -96,7 +63,9 @@ def build_od_graph(
         for row in selected.itertuples():
             rows.append({"target_grid_id": target, "neighbor_grid_id": row.origin_grid_id,
                          "trip_count": int(row.trip_count), "weight": 1/len(selected)})
-    return _graph(grids, pd.DataFrame(rows, columns=["target_grid_id", "neighbor_grid_id", "trip_count", "weight"]), "od_incoming", k)
+    edges = pd.DataFrame(rows, columns=["target_grid_id", "neighbor_grid_id", "trip_count", "weight"])
+    return {"grid_ids": grids, "edges": edges,
+            "metadata": {"kind": "od_incoming", "k": k, "weighting": "uniform", "exclude_self": True}}
 
 
 def aggregate_neighbor_history(

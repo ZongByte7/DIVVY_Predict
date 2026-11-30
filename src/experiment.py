@@ -1,4 +1,4 @@
-"""Prepare the trip data, build training-period neighbor graphs, and compare four TCN feature sets."""
+"""Train TCN and TCN-OD and compare their forecasts on the same grid cells and hours."""
 from __future__ import annotations
 
 import time
@@ -10,18 +10,17 @@ import pandas as pd
 
 from .audit import audit_duplicates
 from .common import PANEL_KEYS, RUN_KEYS, SAMPLE_KEYS, atomic_json, atomic_pickle, local_interval
-from .configuration import validate_config
+from .configuration import MODEL_CONFIGS, validate_config
 from .data_io import REQUIRED_COLUMNS, iter_monthly_chunks
 from .evaluation import compute_metrics, compare_ablations, paired_block_bootstrap, summarize_by_group, validate_predictions
 from .features import (attach_auxiliary, build_history_windows, build_sample_index, fit_feature_transformer,
                        make_calendar_features, select_feature_config, subset_inputs)
-from .models.seasonal import predict_seasonal
 from .panel import aggregate_hourly_departures, build_hourly_panel, coverage_mask, fit_panel_rules, validate_panel
 from .preprocess import prepare_trip_chunk
 from .project import resolve_project_path
-from .spatial import accumulate_training_od, aggregate_neighbor_history, build_geo_graph, build_od_graph
+from .spatial import accumulate_training_od, aggregate_neighbor_history, build_od_graph
 
-COMPARISONS = [("B", "A"), ("C", "A"), ("D", "A"), ("D", "B"), ("D", "C")]
+COMPARISONS = [("TCN-OD", "TCN")]
 SPLITS = ("train", "development", "test")
 
 
@@ -128,24 +127,24 @@ def prepare_data(config):
     train_counts = counts.loc[counts.hour_utc.ge(train_interval[0]) & counts.hour_utc.lt(train_interval[1]) & coverage_mask(counts, coverage)]
     audits["train"]["coverage_issues"] = coverage["issues"]
     fitted = fit_panel_rules(train_counts, audits["train"], config)
-    graphs = {"geo": build_geo_graph(fitted["grid_table"], config["spatial"]["k"]),
-              "od": build_od_graph(train_od, fitted["grid_ids"], config["spatial"]["k"])}
+    od_graph = build_od_graph(train_od, fitted["grid_ids"], config["spatial"]["k"])
     panel = build_hourly_panel(counts, fitted, coverage)
     selected = counts.loc[counts.grid_id.isin(fitted["grid_ids"]) & coverage_mask(counts, coverage)]
     validate_panel(panel, selected)
-    histories = {name: aggregate_neighbor_history(panel, graph, config["spatial"]["missing_policy"]) for name, graph in graphs.items()}
+    od_history = aggregate_neighbor_history(panel, od_graph, config["spatial"]["missing_policy"])
     samples = build_sample_index(panel, {"timezone": config["source_timezone"], **config["splits_local"]}, config["history_hours"],
-                                 {"history_missing_policy": config["history_missing_policy"], "baseline_lag_hours": config["models"]["seasonal"]["rule"]["lag_hours"]})
+                                 {"history_missing_policy": config["history_missing_policy"],
+                                  "required_history_lag_hours": config["required_history_lag_hours"]})
     if set(samples.split) != set(SPLITS):
         raise ValueError("训练、开发、测试阶段都必须有共同有效样本")
-    windows = build_history_windows(panel, histories, samples, config["history_hours"])
+    windows = build_history_windows(panel, {"od": od_history}, samples, config["history_hours"])
     summary = {"sources": sources, "duplicates": duplicates["summary"], "splits": audits,
                "coverage_issues": coverage["issues"], "grid_count": len(fitted["grid_ids"]), "panel_rows": len(panel),
                "sample_counts": samples.split.value_counts().to_dict(),
                "training_departures_in_selected_grids": int(fitted["grid_table"].total.sum()),
                "training_departures_in_boundary": int(train_counts.departures.sum())}
     print(f"数据准备完成：{summary['grid_count']} 个网格，{len(panel):,} 行面板，样本 {summary['sample_counts']}", flush=True)
-    return {"panel": panel, "sample_index": samples, "windows": windows, "graphs": graphs,
+    return {"panel": panel, "sample_index": samples, "windows": windows, "graphs": {"od": od_graph},
             "calendar": make_calendar_features(samples, config["source_timezone"]), "region_info": fitted["grid_table"], "summary": summary}
 
 
@@ -202,10 +201,10 @@ def _save_figures(config, prepared, predictions, tables, directory):
     start = predictions.target_hour_utc.min()
     end = min(start+pd.Timedelta(hours=rule["duration_hours"]), predictions.target_hour_utc.max()+pd.Timedelta(hours=1))
     cases = pd.DataFrame([{"grid_id": region.iloc[i].grid_id, "start": start, "end_exclusive": end,
-                           "model": "tcn", "seed": config["seed"], "reason": "training activity quantile"} for i in positions])
+                           "seed": config["seed"], "reason": "training activity quantile"} for i in positions])
     cases.to_csv(directory / "selected_cases.csv", index=False, encoding="utf-8-sig")
     by_grid = tables["by_grid"]
-    selected = by_grid.loc[by_grid.seed.eq(config["seed"]) & by_grid.candidate.eq("D") & by_grid.reference.eq("A")]
+    selected = by_grid.loc[by_grid.seed.eq(config["seed"])]
     figures = {"ablation": plot_ablation_results(tables["metrics"], tables["intervals"]),
                "grid_improvement": plot_grid_improvement(selected, region), "cases": plot_prediction_cases(predictions, cases),
                "accuracy_cost": plot_accuracy_cost(tables["metrics"], tables["timing"])}
@@ -233,35 +232,31 @@ def run_experiment(config, output_dir):
 
     samples = {s: prepared["sample_index"].loc[prepared["sample_index"].split.eq(s)] for s in ("development", "test")}
     predictions, costs = {s: [] for s in samples}, {s: [] for s in samples}
-    for split, sample in samples.items():
-        started = time.perf_counter()
-        baseline = predict_seasonal(prepared["panel"], sample, config["models"]["seasonal"]["rule"])
-        predictions[split].append(_label(baseline, sample, "seasonal", "baseline", seed))
-        costs[split].append({"model": "seasonal", "config": "baseline", "seed": seed, "stage": "predict", "elapsed_seconds": time.perf_counter()-started})
     model_dir = output_dir / "models"
     model_dir.mkdir(exist_ok=True)
-    for feature in config["feature_configs"]:
-        data = _inputs(prepared, feature)
+    for model_name in config["feature_configs"]:
+        feature = MODEL_CONFIGS[model_name]
+        data = _inputs(prepared, model_name)
         train = _split(data, "train")
         transformer = fit_feature_transformer(train)
         train = transformer.transform(train)
         evaluation = {s: transformer.transform(_split(data, s)) for s in samples}
         del data
-        print(f"训练 TCN {feature}，seed={seed}，epochs={params['epochs']}", flush=True)
+        print(f"Training {model_name}, seed={seed}, epochs={params['epochs']}", flush=True)
         model, training = train_tcn(train, params, seed, validation_data=evaluation["development"])
-        loss_history.extend({"phase": "ablation", "config": feature, "seed": seed,
+        loss_history.extend({"phase": "ablation", "model": model_name, "config": feature, "seed": seed,
                              "epoch": row["epoch"], "loss_name": params["loss"], "train_loss": row["loss"],
                              "validation_loss": row["validation_loss"], "validation_mae": row["validation_mae"],
                              "learning_rate": params["learning_rate"], "planned_epochs": params["epochs"]}
                             for row in training["epochs"])
         pd.DataFrame(loss_history).to_csv(output_dir / "loss_history.csv", index=False, encoding="utf-8-sig")
-        atomic_pickle(model_dir / f"tcn_{feature}_{seed}.pkl", {"model": model.cpu(), "transformer": transformer, "parameters": params})
+        atomic_pickle(model_dir / f"{model_name}_{seed}.pkl", {"model": model.cpu(), "transformer": transformer, "parameters": params})
         for split, sample in samples.items():
             started = time.perf_counter()
             prediction = _predict(model, evaluation[split], params, seed)
             seconds = time.perf_counter()-started
-            predictions[split].append(_label(prediction, sample, "tcn", feature, seed))
-            costs[split].extend([{"model": "tcn", "config": feature, "seed": seed, "stage": stage, "elapsed_seconds": duration}
+            predictions[split].append(_label(prediction, sample, model_name, feature, seed))
+            costs[split].extend([{"model": model_name, "config": feature, "seed": seed, "stage": stage, "elapsed_seconds": duration}
                                  for stage, duration in (("train", training["elapsed_seconds"]), ("predict", seconds))])
         del train, evaluation, transformer, model
     history = pd.DataFrame(loss_history)

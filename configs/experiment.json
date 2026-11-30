@@ -59,9 +59,9 @@
   },
   "history_hours": 24,
   "history_missing_policy": "mask",
+  "required_history_lag_hours": 24,
   "spatial": {
     "k": 3,
-    "geo_rule": "nearest_grid_centers",
     "od_direction": "incoming",
     "weighting": "uniform",
     "exclude_self": true,
@@ -71,18 +71,10 @@
     }
   },
   "feature_configs": [
-    "A",
-    "B",
-    "C",
-    "D"
+    "TCN",
+    "TCN-OD"
   ],
   "models": {
-    "seasonal": {
-      "rule": {
-        "mode": "absolute_hours",
-        "lag_hours": 24
-      }
-    },
     "tcn": {
       "parameters": {
         "hidden_channels": [

@@ -1,25 +1,23 @@
-# Divvy hourly departure forecasts
+# Divvy departure forecasts with TCN and TCN-OD
 
-How much can nearby cells and common trip routes tell us about the next hour of bike departures? This project forecasts recorded Divvy departures in 3 km by 3 km grid cells in Chicago. For a forecast at 9 a.m., the model reads the previous 24 hours and predicts how many rides will start between 9 and 10 a.m.
+Do departures in the areas that send riders into a neighborhood help predict how many riders will leave it next hour? This project compares two temporal convolutional networks on recorded Divvy departures in 3 km by 3 km grid cells in Chicago. For a forecast at 9 a.m., both models read the previous 24 hours to predict how many rides will start between 9 and 10 a.m.
 
-## What the model compares
+## The two models
 
-The same temporal convolutional network (TCN) is trained four times. Every run uses the cell's own departure history, local calendar features, and information about the cell. The runs differ in which neighbors' departure histories they can see.
+Both models use the same network architecture. They differ in which departure histories they can see.
 
-| Run | Additional history |
+| Model | Inputs |
 | --- | --- |
-| A | None |
-| B | Up to three cells with the nearest geographic centers |
-| C | Up to three cells that sent the most trips into the target cell during training |
-| D | Both sets of neighbors |
+| TCN | The cell's own hourly departures, local calendar features, and cell information |
+| TCN-OD | All TCN inputs plus the hourly mean departures of up to three origin cells that sent the most trips into the target cell during training, with indicators for neighbor availability |
 
-All four runs use the same training settings and evaluation rows. A seasonal baseline predicts the count recorded in the same cell 24 elapsed hours earlier. Training uses 2022 and 2023, validation uses 2024, and the final test uses 2025.
+OD stands for origin–destination. For example, if many training rides start in cell X and end in cell Y, X can be selected as a neighbor when forecasting Y. The two models share training settings and are scored on the same grid-hours. Training uses 2022 and 2023, validation uses 2024, and the final test uses 2025.
 
 ## Read the code
 
 - See how the network reads past hours, combines them with calendar and cell features, and outputs a count. [TCN model](src/models/tcn_model.py)
-- See how each input window ends before its target hour and which inputs A through D receive. [Feature construction](src/features.py)
-- Follow how incoming trips define neighbors and how the separate baseline looks up an earlier count. [Neighbor selection](src/spatial.py) · [Seasonal baseline](src/models/seasonal.py)
+- See how each 24-hour input window ends before the forecast hour and how TCN-OD adds the neighbor history. [Feature construction](src/features.py)
+- Follow how completed training trips determine the incoming neighbors for each cell. [OD neighbor selection](src/spatial.py)
 - Follow one experiment from raw ride records through training and evaluation. [Experiment workflow](src/experiment.py) · [Default settings](configs/experiment.json)
 
 ## Run the experiment

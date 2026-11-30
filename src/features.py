@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from .common import PANEL_KEYS, SAMPLE_KEYS, local_interval, positive_int, require_columns
+from .configuration import MODEL_CONFIGS
 
 
 class HistoryArray:
@@ -109,8 +110,8 @@ def build_sample_index(
     """Choose the grid cells and hours used by every model and feature configuration.
 
     Each target counts departures during the hour starting at its timestamp.
-    Keep rows with a known target, a usable baseline, and enough earlier hours
-    on the time axis. The history policy determines how missing counts are handled.
+    Both models use rows with a known target and an observed count at the
+    configured lag (24 hours by default). Other missing counts follow the history policy.
     A window can use past hours from the preceding split.
     """
     length = positive_int(history_length, "history_length")
@@ -118,7 +119,7 @@ def build_sample_index(
     policy = validity_rules["history_missing_policy"]
     if policy not in ("mask", "complete"):
         raise ValueError("history_missing_policy must be mask or complete")
-    lag = positive_int(validity_rules.get("baseline_lag_hours", length), "baseline_lag_hours")
+    lag = positive_int(validity_rules.get("required_history_lag_hours", length), "required_history_lag_hours")
     eligible = valid.copy()
     eligible[:, :max(length, lag)] = False
     if policy == "complete":
@@ -142,7 +143,7 @@ def build_sample_index(
     result = pd.DataFrame({"grid_id": grids.take(g), "target_hour_utc": hours.take(t),
                            "split": split_names[t], "y_true": values[g, t]})
     result.attrs["sample_selection"] = {"panel_rows": int(values.size), "selected": len(result),
-                                        "history_missing_policy": policy, "baseline_lag_hours": lag}
+                                        "history_missing_policy": policy, "required_history_lag_hours": lag}
     return result
 
 
@@ -170,9 +171,10 @@ def build_history_windows(
 ) -> dict[str, Any]:
     """Collect the hours directly before each forecast, from oldest to newest.
 
-    The three channels hold departures for the cell itself, its geographic
-    neighbors, and its trip-flow neighbors. Each has a matching validity mask.
-    The target hour is excluded from every window.
+    The first channel holds the cell's own counts. The last holds departures
+    from its incoming trip origins. The middle channel stays at zero to keep
+    the input positions and network width used to train the two original models.
+    Each channel has a matching validity mask.
     """
     length = positive_int(history_length, "history_length")
     grids, hours, index, own, own_valid = _panel_axes(panel)
@@ -188,11 +190,10 @@ def build_history_windows(
     values[:, :, 0], validity[:, :, 0] = np.where(own_valid, own, 0), own_valid
     counts = np.zeros((len(sample_index), 3), dtype=np.float32)
     absent = np.zeros((len(sample_index), 3), dtype=bool)
-    for channel, name in enumerate(("geo", "od"), 1):
-        if not spatial_history or name not in spatial_history:
-            absent[:, channel] = True
-            continue
-        frame = spatial_history[name]
+    frame = spatial_history.get("od") if spatial_history is not None else None
+    if frame is None:
+        absent[:, 2] = True
+    else:
         require_columns(frame, PANEL_KEYS + ["neighbor_departures", "history_valid", "neighbor_count", "no_neighbors"])
         if frame.duplicated(PANEL_KEYS).any():
             raise ValueError("Spatial history contains duplicate keys")
@@ -203,29 +204,27 @@ def build_history_windows(
         raw = aligned.neighbor_departures.to_numpy(dtype=float).reshape(own.shape)
         if not np.isfinite(raw[good]).all():
             raise ValueError("Valid spatial history must be finite")
-        values[:, :, channel], validity[:, :, channel] = np.where(good, raw, 0), good
+        values[:, :, 2], validity[:, :, 2] = np.where(good, raw, 0), good
         # Read the fixed neighbor counts and flags at the last hour before the forecast.
-        counts[:, channel] = aligned.neighbor_count.to_numpy().reshape(own.shape)[g, t-1]
-        absent[:, channel] = aligned.no_neighbors.to_numpy().reshape(own.shape)[g, t-1]
+        counts[:, 2] = aligned.neighbor_count.to_numpy().reshape(own.shape)[g, t-1]
+        absent[:, 2] = aligned.no_neighbors.to_numpy().reshape(own.shape)[g, t-1]
     return {"sample_index": sample_index.reset_index(drop=True).copy(),
             "history": HistoryArray(values, g, t, length), "history_valid": HistoryArray(validity, g, t, length),
             "channel_names": ["own", "geo", "od"], "neighbor_count": counts, "no_neighbors": absent}
 
 
 def select_feature_config(
-    inputs: dict[str, Any], config_name: Literal["A", "B", "C", "D"]
+    inputs: dict[str, Any], model_name: Literal["TCN", "TCN-OD"]
 ) -> dict[str, Any]:
     """Choose which histories the TCN can use while keeping the input shape fixed.
 
-    A uses the cell's own history. B adds geographic neighbors, C adds
-    trip-flow neighbors, and D adds both. Switching a channel off also zeros
-    its validity mask, neighbor count, and missing-neighbor flag.
+    Both models use the cell's own history. TCN-OD also uses the average
+    departures of its incoming trip origins. Switching that channel off
+    also zeros its validity mask, neighbor count, and missing-neighbor flag.
     """
-    configurations = {"A": [True, False, False], "B": [True, True, False],
-                      "C": [True, False, True], "D": [True, True, True]}
-    if config_name not in configurations or inputs["channel_names"] != ["own", "geo", "od"]:
-        raise ValueError("Expected config A/B/C/D and channels own,geo,od")
-    enabled = np.asarray(configurations[config_name], dtype=bool)
+    if model_name not in MODEL_CONFIGS or inputs["channel_names"] != ["own", "geo", "od"]:
+        raise ValueError("Expected TCN or TCN-OD with the original channel layout")
+    enabled = np.array([True, False, model_name == "TCN-OD"])
     result = dict(inputs)
     for key in ("history", "history_valid"):
         value = inputs[key]
@@ -237,7 +236,7 @@ def select_feature_config(
     for key in ("neighbor_count", "no_neighbors"):
         result[key] = np.asarray(inputs[key]).copy()
         result[key][:, ~enabled] = 0
-    result.update(config_name=config_name, enabled_channels=enabled.tolist())
+    result.update(config_name=MODEL_CONFIGS[model_name], enabled_channels=enabled.tolist())
     # Rebuild the extra features after channel selection so their flags match this configuration.
     result.pop("auxiliary", None)
     return result

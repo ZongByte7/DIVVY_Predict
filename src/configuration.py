@@ -8,6 +8,9 @@ from zoneinfo import ZoneInfo
 
 from .project import resolve_project_path
 
+# Short codes identify the same runs in the original experiment tables.
+MODEL_CONFIGS = {"TCN": "A", "TCN-OD": "C"}
+
 
 class ConfigError(ValueError):
     pass
@@ -42,18 +45,17 @@ def validate_config(config):
         "time_policy.ambiguous": "unknown", "time_policy.nonexistent": "unknown",
         "time_policy.parse_error": "source_month_unknown",
         "duplicate_policy": "first_same_second_exclude_conflicts",
-        "source_availability": "by_split_end", "spatial.geo_rule": "nearest_grid_centers",
+        "source_availability": "by_split_end",
         "spatial.od_direction": "incoming", "spatial.weighting": "uniform", "spatial.exclude_self": True,
         "spatial.missing_policy": {"rule": "all_neighbors_required", "empty_value": 0},
-        "feature_configs": ["A", "B", "C", "D"], "evaluation.metrics": ["mae", "rmse"],
-        "models.seasonal.rule.mode": "absolute_hours",
+        "feature_configs": list(MODEL_CONFIGS), "evaluation.metrics": ["mae", "rmse"],
         "evaluation.case_selection_rules.strategy": "training_activity_quantiles",
     }.items():
         require(key, lambda v, e=expected: type(v) is type(e) and v == e, f"应为 {expected!r}")
     require("history_missing_policy", lambda v: v in ("mask", "complete"), "应为 mask 或 complete")
     require("vehicle_types", lambda v: isinstance(v, list) and bool(v) and set(v) <= {"classic_bike", "electric_bike", "docked_bike"}, "需要明确的自行车类型列表")
-    require("models", lambda v: isinstance(v, dict) and set(v) == {"tcn", "seasonal"}, "只保留 TCN 和季节参照")
-    require("models.seasonal.rule.lag_hours", positive, "需要正整数")
+    require("models", lambda v: isinstance(v, dict) and set(v) == {"tcn"}, "Expected shared TCN settings")
+    require("required_history_lag_hours", positive, "Expected a positive lag in hours")
     require("grid.crs", lambda v: v == "EPSG:32616", "本实验使用 EPSG:32616 米制坐标")
     require("grid.cell_size_m", lambda v: number(v) and v > 0, "需要正数")
     require("grid.origin", lambda v: isinstance(v, list) and len(v) == 2 and all(number(x) for x in v), "需要两个有限坐标")

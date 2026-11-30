@@ -1,4 +1,4 @@
-"""Train and evaluate the Divvy departure forecasts from the monthly trip files."""
+"""Train and evaluate TCN and TCN-OD on monthly Divvy trip files."""
 from __future__ import annotations
 
 import argparse
