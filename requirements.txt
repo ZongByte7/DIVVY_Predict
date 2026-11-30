@@ -1,0 +1,9 @@
+# Install these packages in a dedicated Python environment.
+numpy==2.1.2
+pandas==2.3.3
+# The experiment runs on the CPU. The Windows setup used the CPU build of PyTorch.
+torch==2.9.0
+matplotlib==3.10.7
+tzdata==2025.2
+# Convert latitude and longitude to grid coordinates in meters.
+pyproj==3.7.1

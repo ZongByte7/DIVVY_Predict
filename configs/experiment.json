@@ -1,0 +1,142 @@
+{
+  "paths": {
+    "raw": "data/raw",
+    "outputs": "outputs"
+  },
+  "resources": {
+    "chunksize": 25000,
+    "max_panel_rows": 2000000
+  },
+  "source_timezone": "America/Chicago",
+  "time_policy": {
+    "ambiguous": "unknown",
+    "nonexistent": "unknown",
+    "parse_error": "source_month_unknown"
+  },
+  "splits_local": {
+    "train": {
+      "start": "2022-01-01",
+      "end_exclusive": "2024-01-01"
+    },
+    "development": {
+      "start": "2024-01-01",
+      "end_exclusive": "2025-01-01"
+    },
+    "test": {
+      "start": "2025-01-01",
+      "end_exclusive": "2026-01-01"
+    }
+  },
+  "target": "recorded_hourly_departures",
+  "horizon_hours": 1,
+  "vehicle_types": [
+    "classic_bike",
+    "electric_bike",
+    "docked_bike"
+  ],
+  "duplicate_policy": "first_same_second_exclude_conflicts",
+  "grid": {
+    "crs": "EPSG:32616",
+    "cell_size_m": 3000,
+    "origin": [
+      432000,
+      4614000
+    ],
+    "study_boundary": [
+      432000,
+      4614000,
+      456000,
+      4659000
+    ]
+  },
+  "panel_rules": {
+    "min_total_departures": 5000,
+    "min_active_hours": 1000,
+    "activity_quantiles": [
+      0.33,
+      0.67
+    ]
+  },
+  "history_hours": 24,
+  "history_missing_policy": "mask",
+  "spatial": {
+    "k": 3,
+    "geo_rule": "nearest_grid_centers",
+    "od_direction": "incoming",
+    "weighting": "uniform",
+    "exclude_self": true,
+    "missing_policy": {
+      "rule": "all_neighbors_required",
+      "empty_value": 0
+    }
+  },
+  "feature_configs": [
+    "A",
+    "B",
+    "C",
+    "D"
+  ],
+  "models": {
+    "seasonal": {
+      "rule": {
+        "mode": "absolute_hours",
+        "lag_hours": 24
+      }
+    },
+    "tcn": {
+      "parameters": {
+        "hidden_channels": [
+          16,
+          16,
+          16
+        ],
+        "kernel_size": 3,
+        "dropout": 0,
+        "batch_size": 256,
+        "learning_rate": 0.003,
+        "weight_decay": 0.0001,
+        "loss": "mse",
+        "output_constraint": "softplus",
+        "device": "cpu",
+        "num_threads": 2,
+        "deterministic": true,
+        "gradient_clip": 5,
+        "epochs": 6
+      }
+    }
+  },
+  "seed": 17,
+  "evaluation": {
+    "metrics": [
+      "mae",
+      "rmse"
+    ],
+    "relative_improvement_epsilon": 0.01,
+    "bootstrap_block_days": 7,
+    "bootstrap_iterations": 200,
+    "timezone": "America/Chicago",
+    "confidence_level": 0.95,
+    "group_rules": {
+      "peak_hours": [
+        7,
+        8,
+        9,
+        16,
+        17,
+        18
+      ],
+      "peak_weekdays_only": true
+    },
+    "case_selection_rules": {
+      "strategy": "training_activity_quantiles",
+      "quantiles": [
+        0.25,
+        0.75
+      ],
+      "duration_hours": 168
+    }
+  },
+  "source_availability": "by_split_end",
+  "source_timezone_basis": "America/Chicago is a working assumption for local timestamps.",
+  "grid_selection_basis": "2022-2023 start-coordinate 0.1%-99.9% marginal quantiles, rounded outward to 3 km cells; training-only activity filtering."
+}
